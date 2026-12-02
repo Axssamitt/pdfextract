@@ -26,14 +26,7 @@ jobs:
 
       - name: Build with PyInstaller (Windows)
         run: |
-          pyinstaller --onfile --windowed \
-            --name ExtratorPdf \
-            --clean --noconfirm \
-            --collect-all PyQt6 \
-            --collect-all pdfplumber \
-            --collect-submodules pytesseract \
-            --collect-submodules openpyxl \
-            colxx.py
+          pyinstaller --onfile --windowed --name ExtratorPdf --clean --noconfirm --collect-all PyQt6 --collect-all pdfplumber --collect-submodules pytesseract --collect-submodules openpyxl colxx.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
