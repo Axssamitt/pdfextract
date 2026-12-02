@@ -1,0 +1,181 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      one_file:
+        description: 'Compilar como arquivo único (--onefile)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # necessário para criar a release em tags
+
+jobs:
+  # -------------------------------------------------------------------
+  # 1) Build matrix: Windows, Linux, macOS
+  # -------------------------------------------------------------------
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            artifact: colxx-windows
+          - os: ubuntu-latest
+            name: linux
+            artifact: colxx-linux
+          - os: macos-latest
+            name: macos
+            artifact: colxx-macos
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      # Bibliotecas de sistema necessárias para o Qt no Linux
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libegl1 \
+            libxkbcommon-x11-0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-randr0 \
+            libxcb-render-util0 \
+            libxcb-shape0 \
+            libxcb-xinerama0 \
+            libxcb-cursor0
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install \
+            PyQt6 \
+            pdfplumber \
+            pillow \
+            openpyxl \
+            pytesseract \
+            pyinstaller
+
+      - name: Decide build mode
+        id: mode
+        shell: bash
+        run: |
+          if [ "${{ github.event.inputs.one_file }}" = "false" ]; then
+            echo "flag=--onedir" >> "$GITHUB_OUTPUT"
+          else
+            echo "flag=--onefile" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build with PyInstaller (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          pyinstaller ${{ steps.mode.outputs.flag }} --windowed \
+            --name colxx \
+            --clean --noconfirm \
+            --collect-all PyQt6 \
+            --collect-all pdfplumber \
+            --collect-submodules pytesseract \
+            --collect-submodules openpyxl \
+            colxx.py
+
+      - name: Build with PyInstaller (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          pyinstaller ${{ steps.mode.outputs.flag }} \
+            --name colxx \
+            --clean --noconfirm \
+            --collect-all PyQt6 \
+            --collect-all pdfplumber \
+            --collect-submodules pytesseract \
+            --collect-submodules openpyxl \
+            colxx.py
+
+      - name: Build with PyInstaller (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          pyinstaller ${{ steps.mode.outputs.flag }} --windowed \
+            --name colxx \
+            --clean --noconfirm \
+            --collect-all PyQt6 \
+            --collect-all pdfplumber \
+            --collect-submodules pytesseract \
+            --collect-submodules openpyxl \
+            colxx.py
+
+      - name: Show dist contents
+        shell: bash
+        run: ls -la dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  # -------------------------------------------------------------------
+  # 2) Release automático em tags v* (ex.: v3.1.0)
+  # -------------------------------------------------------------------
+  release:
+    name: Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Package each artifact into a .zip
+        shell: bash
+        run: |
+          cd artifacts
+          python - <<'PY'
+          import pathlib, zipfile
+          root = pathlib.Path('.')
+          for d in sorted(root.iterdir()):
+              if not d.is_dir():
+                  continue
+              out = pathlib.Path(f'{d.name}.zip')
+              with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
+                  for f in d.rglob('*'):
+                      if f.is_file():
+                          zf.write(f, f.relative_to(d))
+              print(f'{out}  ({out.stat().st_size/1e6:.1f} MB)')
+          PY
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
